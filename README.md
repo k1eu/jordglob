@@ -6,14 +6,14 @@ Inspired by Notch’s *JordGlob* prototype: first-person sandbox on a round worl
 
 ## How to run
 
-Needs **Chrome 113+** (or another browser with WebGPU).
+Needs **Bun** and **Chrome 113+** (or another browser with WebGPU).
 
 ```bash
-npm install
-npm run dev
+bun install
+bun run dev
 ```
 
-Open the URL Vite prints (typically `http://localhost:5173`). Click the canvas to capture the mouse.
+Open `http://localhost:5173`. Click the canvas to capture the mouse. The dev server is Bun itself (`Bun.serve` + HTML imports) — no Vite.
 
 Useful query flags:
 
@@ -21,12 +21,14 @@ Useful query flags:
 - `?seed=1337` — planet seed (default `1337`)
 - `?shot=forest|coast|space` — freeze a still for screenshots
 
-Production build:
+Production build (still Bun, no Vite):
 
 ```bash
-npm run build
-npm run preview
+bun run build
+bun run preview
 ```
+
+`bun run typecheck` runs `tsc --noEmit`.
 
 If WebGPU is missing, the page shows a clear error instead of a blank canvas.
 
@@ -66,6 +68,7 @@ Gravity always points at the planet center. Flight lets you leave the atmosphere
 The planet is a **128³ cartesian voxel grid** whose occupied cells form a spherical shell (hollow core + terrain + radial trees + a few clouds). That is the “similar mapping” to a cube-sphere: gravity and the horizon are spherical, every block is editable, and from space the silhouette is a globe.
 
 ```
+serve.ts         Bun.serve + HTML imports (dev) / static dist (preview)
 src/
   main.ts        bootstrap
   game.ts        loop, input, demo, save/load, dirty remesh
@@ -105,5 +108,6 @@ Screenshots and a ~48s cinematic (`?demo=1`) live in `artifacts/`:
 - `03_coast.png` — sand, trees, and water
 - `04_from_space.png` — full globe from orbit
 - `gameplay.mp4` — walk / dig / place / fly to space
+- `05_bun_verify.png` — orbit still after the Bun-only serve path
 
 On SwiftShader the HUD will read ~13–15 fps; a normal laptop GPU is the 60 fps target.
