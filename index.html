@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>JordGlob — spherical voxel world</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --ink: #e8e4d8;
+        --dim: #b7b1a4;
+        --panel: rgba(8, 10, 14, 0.62);
+        --line: rgba(255, 255, 255, 0.12);
+      }
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      html, body { height: 100%; overflow: hidden; background: #02040a; }
+      body {
+        font-family: "Segoe UI", "Iowan Old Style", Georgia, serif;
+        color: var(--ink);
+        user-select: none;
+      }
+      canvas#view { width: 100%; height: 100%; display: block; cursor: crosshair; }
+      #hud {
+        position: fixed; inset: 0; pointer-events: none;
+        font-family: ui-monospace, "IBM Plex Mono", Menlo, monospace;
+      }
+      #stats {
+        position: absolute; top: 16px; left: 18px;
+        font-size: 12px; letter-spacing: 0.04em;
+        color: var(--dim);
+        text-shadow: 0 1px 2px #000;
+      }
+      #stats b { color: var(--ink); font-weight: 500; }
+      #crosshair {
+        position: absolute; left: 50%; top: 50%;
+        width: 14px; height: 14px; transform: translate(-50%, -50%);
+      }
+      #crosshair::before, #crosshair::after {
+        content: ""; position: absolute; background: rgba(255,255,255,0.85);
+        box-shadow: 0 0 0 1px rgba(0,0,0,0.35);
+      }
+      #crosshair::before { left: 6px; top: 0; width: 2px; height: 14px; }
+      #crosshair::after { left: 0; top: 6px; width: 14px; height: 2px; }
+      #hotbar {
+        position: absolute; bottom: 22px; left: 50%; transform: translateX(-50%);
+        display: flex; gap: 6px;
+      }
+      .slot {
+        width: 54px; height: 58px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        gap: 3px;
+        backdrop-filter: blur(10px);
+      }
+      .slot.active {
+        border-color: #f2ead3;
+        box-shadow: 0 0 0 1px #f2ead3, 0 8px 24px rgba(0,0,0,0.35);
+      }
+      .swatch { width: 22px; height: 22px; border-radius: 4px; box-shadow: inset 0 -6px 8px rgba(0,0,0,0.25); }
+      .slot .key { font-size: 9px; color: var(--dim); }
+      .slot .name { font-size: 8px; color: var(--dim); letter-spacing: 0.04em; text-transform: uppercase; }
+      #overlay, #load {
+        position: fixed; inset: 0; display: grid; place-items: center;
+        background: radial-gradient(ellipse at 50% 30%, rgba(20,40,70,0.35), rgba(2,4,8,0.72));
+        pointer-events: auto;
+      }
+      .hidden { display: none !important; }
+      .panel {
+        width: min(520px, calc(100% - 40px));
+        padding: 36px 40px 32px;
+        background: rgba(8,10,14,0.78);
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        backdrop-filter: blur(16px);
+        text-align: center;
+      }
+      .panel h1 {
+        font-size: 42px; font-weight: 500; letter-spacing: 0.02em;
+        font-family: Georgia, "Iowan Old Style", serif;
+      }
+      .panel .sub { margin-top: 6px; color: var(--dim); font-size: 14px; letter-spacing: 0.08em; text-transform: uppercase; }
+      .panel p { margin-top: 18px; color: #d9d3c6; line-height: 1.55; font-size: 15px; }
+      .controls { margin-top: 22px; display: grid; gap: 6px; color: var(--dim); font-size: 13px; font-family: ui-monospace, Menlo, monospace; }
+      .cta { margin-top: 26px; font-size: 13px; letter-spacing: 0.16em; text-transform: uppercase; color: #f2ead3; }
+      .error h1 { font-size: 28px; }
+      .hint { font-size: 13px !important; color: var(--dim) !important; }
+      code { font-family: ui-monospace, Menlo, monospace; color: #f2ead3; }
+      .meter { width: min(420px, calc(100% - 40px)); text-align: center; }
+      .meter h2 { font-weight: 500; letter-spacing: 0.12em; text-transform: uppercase; font-size: 13px; color: var(--dim); }
+      .bar { margin: 18px auto 10px; height: 3px; background: rgba(255,255,255,0.12); border-radius: 99px; overflow: hidden; }
+      .bar i { display: block; height: 100%; width: 0; background: #f2ead3; }
+      .load-label { font-size: 13px; color: var(--dim); }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="hud">
+      <div id="stats"><b id="fps">— fps</b> · <span id="alt">—</span> · <span id="mode">WALK</span></div>
+      <div id="crosshair"></div>
+      <div id="hotbar"></div>
+    </div>
+    <div id="load">
+      <div class="meter">
+        <h2>Growing planet</h2>
+        <div class="bar"><i></i></div>
+        <div class="load-label">Booting</div>
+      </div>
+    </div>
+    <div id="overlay" class="hidden">
+      <div class="panel">
+        <h1>JordGlob</h1>
+        <div class="sub">a spherical voxel world</div>
+        <p>Walk a forest on a round planet, dig and build, then fly until the whole globe sits under you.</p>
+        <div class="controls">
+          <div>WASD move · mouse look · Space jump · Shift sprint</div>
+          <div>F fly · Ctrl/C descend in fly · LMB dig · RMB place</div>
+          <div>1–8 hotbar · R respawn · L save edits</div>
+        </div>
+        <div class="cta">Click to play</div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
