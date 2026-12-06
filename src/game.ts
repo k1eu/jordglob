@@ -3,6 +3,7 @@ import { meshChunk } from "./mesh";
 import { copy, cross, dot, len, normalize, scale, sub, vec3, type Vec3 } from "./math";
 import { Player, tryDig, tryPlace } from "./player";
 import { createRenderer, type Renderer } from "./renderer";
+import type { ShaderSources } from "./shaders";
 import { Hud } from "./hud";
 import { CENTER, CHUNKS, chunkKey, worldToChunk, type World } from "./world";
 
@@ -84,6 +85,10 @@ export class Game {
     this.last = performance.now();
     this.demoOrigin = this.last;
     requestAnimationFrame((t) => this.frame(t));
+  }
+
+  async reloadShaders(sources: ShaderSources): Promise<void> {
+    await this.renderer?.reloadShaders(sources);
   }
 
   private fit(): void {

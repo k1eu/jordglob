@@ -1,6 +1,6 @@
 import { lookAt, multiply, perspective, type Vec3 } from "./math";
 import { VERTEX_FLOATS, type ChunkMesh } from "./mesh";
-import { SKY_WGSL, TERRAIN_WGSL, UNIFORM_FLOATS, WATER_WGSL } from "./shaders";
+import { SKY_WGSL, TERRAIN_WGSL, UNIFORM_FLOATS, WATER_WGSL, type ShaderSources } from "./shaders";
 import { CENTER, chunkKey, INNER_RADIUS, SEA_LEVEL, SIZE } from "./world";
 import { buildWaterMesh } from "./water";
 
@@ -25,6 +25,7 @@ export class Renderer {
   private skyPipeline!: GPURenderPipeline;
   private waterPipeline!: GPURenderPipeline;
   private bindGroup!: GPUBindGroup;
+  private pipelineLayout!: GPUPipelineLayout;
   private depthTex!: GPUTexture;
   private depthView!: GPUTextureView;
   private chunks = new Map<number, DrawChunk>();
@@ -65,16 +66,32 @@ export class Renderer {
       layout: bgl,
       entries: [{ binding: 0, resource: { buffer: this.uniformBuffer } }],
     });
-    const layout = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
+    this.pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
+    await this.createPipelines({ sky: SKY_WGSL, terrain: TERRAIN_WGSL, water: WATER_WGSL });
+
+    const water = buildWaterMesh(96);
+    this.waterVB = this.buffer(water.vertices, GPUBufferUsage.VERTEX);
+    this.waterIB = this.buffer(water.indices, GPUBufferUsage.INDEX);
+    this.waterIndexCount = water.indices.length;
+    this.resize();
+  }
+
+  async reloadShaders(sources: ShaderSources): Promise<void> {
+    await this.createPipelines(sources);
+  }
+
+  private async createPipelines(sources: ShaderSources): Promise<void> {
+    const device = this.device;
+    const layout = this.pipelineLayout;
     const depth = {
       format: "depth24plus" as const,
       depthWriteEnabled: true,
       depthCompare: "less" as GPUCompareFunction,
     };
 
-    const skyMod = device.createShaderModule({ code: SKY_WGSL, label: "sky" });
-    const terrainMod = device.createShaderModule({ code: TERRAIN_WGSL, label: "terrain" });
-    const waterMod = device.createShaderModule({ code: WATER_WGSL, label: "water" });
+    const skyMod = device.createShaderModule({ code: sources.sky, label: "sky" });
+    const terrainMod = device.createShaderModule({ code: sources.terrain, label: "terrain" });
+    const waterMod = device.createShaderModule({ code: sources.water, label: "water" });
     await logShader("sky", skyMod);
     await logShader("terrain", terrainMod);
     await logShader("water", waterMod);
@@ -130,12 +147,6 @@ export class Renderer {
       primitive: { topology: "triangle-list", cullMode: "none" },
       depthStencil: { ...depth, depthWriteEnabled: false },
     });
-
-    const water = buildWaterMesh(96);
-    this.waterVB = this.buffer(water.vertices, GPUBufferUsage.VERTEX);
-    this.waterIB = this.buffer(water.indices, GPUBufferUsage.INDEX);
-    this.waterIndexCount = water.indices.length;
-    this.resize();
   }
 
   resize(): void {

@@ -13,7 +13,9 @@ bun install
 bun run dev
 ```
 
-Open `http://localhost:5173`. Click the canvas to capture the mouse. The dev server is Bun itself (`Bun.serve` + HTML imports) — no Vite.
+Open `http://localhost:5173`. Click the canvas to capture the mouse.
+
+Bun is the package manager and runtime; Vite is the bundler/dev server (`bun --bun vite`). WGSL lives in `src/shaders/*.wgsl` and is imported with Vite `?raw`. Shader edits hot-reload pipelines without regenerating the planet.
 
 Useful query flags:
 
@@ -21,14 +23,11 @@ Useful query flags:
 - `?seed=1337` — planet seed (default `1337`)
 - `?shot=forest|coast|space` — freeze a still for screenshots
 
-Production build (still Bun, no Vite):
-
 ```bash
+bun run typecheck
 bun run build
 bun run preview
 ```
-
-`bun run typecheck` runs `tsc --noEmit`.
 
 If WebGPU is missing, the page shows a clear error instead of a blank canvas.
 
@@ -68,16 +67,17 @@ Gravity always points at the planet center. Flight lets you leave the atmosphere
 The planet is a **128³ cartesian voxel grid** whose occupied cells form a spherical shell (hollow core + terrain + radial trees + a few clouds). That is the “similar mapping” to a cube-sphere: gravity and the horizon are spherical, every block is editable, and from space the silhouette is a globe.
 
 ```
-serve.ts         Bun.serve + HTML imports (dev) / static dist (preview)
+vite.config.ts   Vite dev/preview (run under Bun)
 src/
-  main.ts        bootstrap
+  main.ts        bootstrap + shader HMR
   game.ts        loop, input, demo, save/load, dirty remesh
   world.ts       dense voxel store, DDA raycast, seed + edit list
   generate.ts    seeded continents, biomes, trees, clouds, spawn
   mesh.ts        greedy meshing + per-vertex ambient occlusion
   player.ts      planet-up FPS, collision capsules, fly
   renderer.ts    WebGPU device, swapchain, pipelines
-  shaders.ts     WGSL: sky/atmosphere, terrain, water, ACES tonemap
+  shaders.ts     concatenates WGSL imported with ?raw
+  shaders/       common / sky / terrain / water .wgsl
   water.ts       cube-sphere ocean mesh (waves in the vertex shader)
   noise.ts       Perlin FBM / ridged
   math.ts        vec3 / mat4 helpers
@@ -109,5 +109,6 @@ Screenshots and a ~48s cinematic (`?demo=1`) live in `artifacts/`:
 - `04_from_space.png` — full globe from orbit
 - `gameplay.mp4` — walk / dig / place / fly to space
 - `05_bun_verify.png` — orbit still after the Bun-only serve path
+- `06_vite_bun.png` — orbit still after bringing Vite back under Bun
 
 On SwiftShader the HUD will read ~13–15 fps; a normal laptop GPU is the 60 fps target.
