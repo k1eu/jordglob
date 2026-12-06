@@ -9,10 +9,13 @@
     "dev": "bun --bun vite --host 0.0.0.0 --port 5173",
     "build": "bun --bun vite build",
     "preview": "bun --bun vite preview --host 0.0.0.0 --port 5173",
-    "typecheck": "bunx tsc --noEmit"
+    "typecheck": "bunx tsc --noEmit",
+    "test:walk": "bun tests/walk-sim.ts",
+    "test:walk-browser": "bun tests/playwright-walk.ts"
   },
   "devDependencies": {
     "@webgpu/types": "^0.1.64",
+    "playwright": "^1.65.2",
     "typescript": "^5.7.3",
     "vite": "^6.0.7"
   }

@@ -233,41 +233,40 @@ function pickSpawn(world: World, seed: number): void {
   let bestLook = vec3(1, 0, 0);
   const dir: Vec3 = vec3();
 
-  for (let n = 0; n < 7000; n++) {
+  for (let n = 0; n < 8000; n++) {
     randomDir(rng, dir);
     const h = heightField(dir, seed);
     const surface = SEA_LEVEL - 1.6 + h * 11.5;
-    if (surface < SEA_LEVEL + 3.0) continue;
+    if (surface < SEA_LEVEL + 2.6) continue;
     const x = Math.round(CENTER + dir[0] * surface);
     const y = Math.round(CENTER + dir[1] * surface);
     const z = Math.round(CENTER + dir[2] * surface);
     if (world.get(x, y, z) !== Block.Grass) continue;
-    const step = dominantStep(dir);
-    if (world.get(x + step[0], y + step[1], z + step[2]) !== Block.Air) continue;
-    if (world.get(x + step[0] * 2, y + step[1] * 2, z + step[2] * 2) !== Block.Air) continue;
+
+    const feet = standPoint(world, x, y, z, dir);
+    if (!feet) continue;
+    if (!capsuleClear(world, feet, dir)) continue;
 
     let near = 0;
     let mid = 0;
-    for (let oz = -18; oz <= 18; oz++) {
-      for (let oy = -10; oy <= 10; oy++) {
-        for (let ox = -18; ox <= 18; ox++) {
+    for (let oz = -16; oz <= 16; oz++) {
+      for (let oy = -8; oy <= 8; oy++) {
+        for (let ox = -16; ox <= 16; ox++) {
           if (world.get(x + ox, y + oy, z + oz) !== Block.Leaves) continue;
           const d = Math.hypot(ox, oy, oz);
-          if (d <= 5.5) near++;
-          else if (d <= 18) mid++;
+          if (d <= 4.2) near++;
+          else if (d <= 16) mid++;
         }
       }
     }
-    if (near > 8) continue;
-    if (mid < 18) continue;
+    if (near > 0) continue;
 
-    const feet = vec3(x + 0.5, y + 0.5, z + 0.5);
-    maddInPlace(feet, dir, 2.2);
-    const eye = vec3(feet[0] + dir[0] * 1.55, feet[1] + dir[1] * 1.55, feet[2] + dir[2] * 1.55);
+    const eye = vec3(feet[0] + dir[0] * 1.52, feet[1] + dir[1] * 1.52, feet[2] + dir[2] * 1.52);
     const look = bestClearLook(world, eye, dir);
-    if (!lookClear(world, eye, look, 5.5)) continue;
+    if (!lookClear(world, eye, look, 7)) continue;
 
-    const score = mid * 3 - near * 12 + (surface - SEA_LEVEL) * 1.4;
+    const score = mid * 2 + (surface - SEA_LEVEL);
+    if (mid < 6) continue;
     if (score > best) {
       best = score;
       bestPos = feet;
@@ -275,20 +274,55 @@ function pickSpawn(world: World, seed: number): void {
     }
   }
   if (best < 0) {
-    for (let y = SIZE - 3; y > CENTER; y--) {
-      const x = Math.floor(CENTER);
-      const z = Math.floor(CENTER);
-      const id = world.get(x, y, z);
-      if (id !== Block.Air && world.get(x, y + 1, z) === Block.Air) {
-        bestPos = vec3(x + 0.5, y + 2.2, z + 0.5);
-        bestLook = vec3(1, 0, 0);
-        break;
-      }
+    for (let n = 0; n < 6000; n++) {
+      randomDir(rng, dir);
+      const h = heightField(dir, seed);
+      const surface = SEA_LEVEL - 1.6 + h * 11.5;
+      if (surface < SEA_LEVEL + 1.8) continue;
+      const x = Math.round(CENTER + dir[0] * surface);
+      const y = Math.round(CENTER + dir[1] * surface);
+      const z = Math.round(CENTER + dir[2] * surface);
+      if (world.get(x, y, z) !== Block.Grass && world.get(x, y, z) !== Block.Sand) continue;
+      const feet = standPoint(world, x, y, z, dir);
+      if (!feet || !capsuleClear(world, feet, dir)) continue;
+      const eye = vec3(feet[0] + dir[0] * 1.52, feet[1] + dir[1] * 1.52, feet[2] + dir[2] * 1.52);
+      bestPos = feet;
+      bestLook = bestClearLook(world, eye, dir);
+      best = 1;
+      break;
     }
   }
   world.spawn = bestPos;
   world.spawnLook = bestLook;
   pickCoast(world, seed);
+}
+
+function standPoint(world: World, x: number, y: number, z: number, dir: Vec3): Vec3 | null {
+  const p = vec3(x + 0.5, y + 0.5, z + 0.5);
+  for (let i = 1; i <= 20; i++) {
+    const t = i * 0.2;
+    const qx = p[0] + dir[0] * t;
+    const qy = p[1] + dir[1] * t;
+    const qz = p[2] + dir[2] * t;
+    if (world.solid(Math.floor(qx), Math.floor(qy), Math.floor(qz))) continue;
+    return vec3(qx + dir[0] * 0.4, qy + dir[1] * 0.4, qz + dir[2] * 0.4);
+  }
+  return null;
+}
+
+function capsuleClear(world: World, feet: Vec3, up: Vec3): boolean {
+  for (let i = 0; i < 5; i++) {
+    const t = 0.25 + i * 0.35;
+    const cx = feet[0] + up[0] * t;
+    const cy = feet[1] + up[1] * t;
+    const cz = feet[2] + up[2] * t;
+    for (const o of [-0.28, 0, 0.28]) {
+      if (world.solid(Math.floor(cx + o), Math.floor(cy), Math.floor(cz))) return false;
+      if (world.solid(Math.floor(cx), Math.floor(cy + o), Math.floor(cz))) return false;
+      if (world.solid(Math.floor(cx), Math.floor(cy), Math.floor(cz + o))) return false;
+    }
+  }
+  return true;
 }
 
 function pickCoast(world: World, seed: number): void {

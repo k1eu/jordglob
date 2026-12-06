@@ -68,6 +68,8 @@ export class Player {
     this.vel = vec3();
     this.flying = false;
     this.pitch = -0.12;
+    this.unstick(world);
+    this.snapToGround(world, 3.2);
   }
 
   applyLook(dx: number, dy: number): void {
@@ -106,7 +108,8 @@ export class Player {
     normalize(cross(this.forward, this.up), this.right);
 
     const wish = vec3();
-    const tangentF = normalize(sub(this.forward, scale(this.up, dot(this.forward, this.up))));
+    const tangentRaw = sub(this.forward, scale(this.up, dot(this.forward, this.up)));
+    const tangentF = len(tangentRaw) > 1e-4 ? normalize(tangentRaw) : copy(this.right);
     madd(wish, tangentF, input.z, wish);
     madd(wish, this.right, input.x, wish);
 
@@ -126,19 +129,23 @@ export class Player {
         const target = scale(wish, speed);
         const blend = 1 - Math.exp(-dt * 18);
         const nh = add(horiz, scale(sub(target, horiz), blend));
-        const vu = dot(this.vel, this.up);
+        const vu = this.onGround ? 0 : dot(this.vel, this.up);
         this.vel = madd(nh, this.up, vu);
       } else {
         const horiz = sub(this.vel, scale(this.up, dot(this.vel, this.up)));
-        const damp = Math.exp(-dt * 12);
-        const vu = dot(this.vel, this.up);
+        const damp = Math.exp(-dt * (this.onGround ? 22 : 12));
+        const vu = this.onGround ? 0 : dot(this.vel, this.up);
         this.vel = madd(scale(horiz, damp), this.up, vu);
       }
-      this.vel = madd(this.vel, this.up, -GRAVITY * dt);
+      // Gravity along -up has a tangent component on cube faces (the sphere
+      // is staircased). Applying it while standing converts into a slide off
+      // every voxel. Keep people on the crust with snap; gravity only in air.
       if (this.onGround && input.jump) {
         const horiz = sub(this.vel, scale(this.up, dot(this.vel, this.up)));
         this.vel = madd(horiz, this.up, JUMP);
         this.onGround = false;
+      } else if (!this.onGround) {
+        this.vel = madd(this.vel, this.up, -GRAVITY * dt);
       }
     }
 
@@ -152,43 +159,90 @@ export class Player {
   }
 
   private integrate(world: World, dt: number): void {
-    const steps = Math.max(1, Math.ceil(len(this.vel) * dt / 0.2));
+    const steps = Math.max(1, Math.min(16, Math.ceil(len(this.vel) * dt / 0.08)));
     const h = dt / steps;
+    const wasOnGround = this.onGround;
+    const old = vec3(this.pos[0], this.pos[1], this.pos[2]);
     this.onGround = false;
     for (let s = 0; s < steps; s++) {
       madd(this.pos, this.vel, h, this.pos);
       this.collide(world);
     }
-    // Soft clamp inside the world cube.
+    if (!this.flying && wasOnGround) this.tryStepUp(world, old, dt);
     this.pos[0] = clamp(this.pos[0], 1.2, world.size - 2.2);
     this.pos[1] = clamp(this.pos[1], 1.2, world.size - 2.2);
     this.pos[2] = clamp(this.pos[2], 1.2, world.size - 2.2);
+    const falling = dot(this.vel, this.up) <= 0.35;
+    if (!this.flying && !this.onGround && falling) {
+      this.snapToGround(world, wasOnGround ? 1.7 : 1.25);
+    }
+  }
+
+  unstick(world: World): void {
+    copy(normalize(sub(this.pos, vec3(CENTER, CENTER, CENTER))), this.up);
+    for (let i = 0; i < 48; i++) {
+      if (this.capsuleClear(world)) break;
+      madd(this.pos, this.up, 0.12, this.pos);
+    }
+  }
+
+  snapToGround(world: World, range = 1.8): void {
+    copy(normalize(sub(this.pos, vec3(CENTER, CENTER, CENTER))), this.up);
+    const origin = madd(this.pos, this.up, 0.9);
+    const hit = world.raycast(origin, scale(this.up, -1), range);
+    if (!hit) return;
+    const n = vec3(hit.nx, hit.ny, hit.nz);
+    if (dot(n, this.up) < 0.2) return;
+    const skin = 0.04;
+    if (hit.nx !== 0) this.pos[0] = hit.nx > 0 ? hit.x + 1 + skin : hit.x - skin;
+    if (hit.ny !== 0) this.pos[1] = hit.ny > 0 ? hit.y + 1 + skin : hit.y - skin;
+    if (hit.nz !== 0) this.pos[2] = hit.nz > 0 ? hit.z + 1 + skin : hit.z - skin;
+    this.onGround = true;
+    const vu = dot(this.vel, this.up);
+    if (vu < 0) this.vel = sub(this.vel, scale(this.up, vu));
+  }
+
+  private tryStepUp(world: World, old: Vec3, dt: number): void {
+    const horiz = sub(this.vel, scale(this.up, dot(this.vel, this.up)));
+    const want = len(horiz) * dt;
+    if (want < 0.008) return;
+    const blocked = vec3(this.pos[0], this.pos[1], this.pos[2]);
+    const got = Math.hypot(blocked[0] - old[0], blocked[1] - old[1], blocked[2] - old[2]);
+    if (got > want * 0.45) return;
+    const axis = Math.abs(this.up[0]) >= Math.abs(this.up[1]) && Math.abs(this.up[0]) >= Math.abs(this.up[2])
+      ? 0
+      : Math.abs(this.up[1]) >= Math.abs(this.up[2]) ? 1 : 2;
+    const raised = vec3(old[0], old[1], old[2]);
+    raised[axis] += Math.sign(this.up[axis] || 1);
+    if (isSolid(world.get(Math.floor(raised[0]), Math.floor(raised[1]), Math.floor(raised[2])))) {
+      copy(blocked, this.pos);
+      return;
+    }
+    copy(raised, this.pos);
+    madd(this.pos, horiz, dt, this.pos);
+    this.onGround = false;
+    this.collide(world);
+    const stepped = Math.hypot(this.pos[0] - old[0], this.pos[1] - old[1], this.pos[2] - old[2]);
+    if (stepped <= got + 0.01) copy(blocked, this.pos);
+  }
+
+  private capsuleClear(world: World): boolean {
+    for (let i = 0; i < 5; i++) {
+      const t = (i / 4) * HEIGHT;
+      const c = madd(this.pos, this.up, t);
+      if (isSolid(world.get(Math.floor(c[0]), Math.floor(c[1]), Math.floor(c[2])))) return false;
+    }
+    return true;
   }
 
   private collide(world: World): void {
-    const planet = vec3(CENTER, CENTER, CENTER);
-    copy(normalize(sub(this.pos, planet)), this.up);
-    const feet = this.pos;
-    const samples = 3;
-    for (let i = 0; i < samples; i++) {
-      const t = (i / (samples - 1)) * HEIGHT;
-      const c = madd(feet, this.up, t);
-      this.pushSphere(world, c, RADIUS);
-    }
-    // Ground probe
-    const probe = madd(feet, this.up, 0.08);
-    const hit = world.raycast(probe, scale(this.up, -1), 0.42);
-    if (hit && hit.dist < 0.38) {
-      this.onGround = true;
-      const vu = dot(this.vel, this.up);
-      if (vu < 0) {
-        this.vel = sub(this.vel, scale(this.up, vu));
-      }
-      if (!this.flying) madd(this.pos, this.up, 0.32 - hit.dist, this.pos);
-    }
+    copy(normalize(sub(this.pos, vec3(CENTER, CENTER, CENTER))), this.up);
+    this.pushSphere(world, this.pos, RADIUS, true);
+    this.pushSphere(world, madd(this.pos, this.up, 1.12), RADIUS, false);
+    this.pushSphere(world, madd(this.pos, this.up, HEIGHT), RADIUS, false);
   }
 
-  private pushSphere(world: World, center: Vec3, radius: number): void {
+  private pushSphere(world: World, center: Vec3, radius: number, feet: boolean): void {
     const x0 = Math.floor(center[0] - radius);
     const y0 = Math.floor(center[1] - radius);
     const z0 = Math.floor(center[2] - radius);
@@ -206,21 +260,23 @@ export class Player {
           const dy = center[1] - cy;
           const dz = center[2] - cz;
           const d2 = dx * dx + dy * dy + dz * dz;
-          if (d2 >= radius * radius || d2 < 1e-10) {
-            if (d2 < 1e-10) {
-              madd(this.pos, this.up, 0.04, this.pos);
-            }
+          if (d2 < 1e-10) {
+            // Fully embedded: step out along planet-up, not a tiny epsilon.
+            madd(this.pos, this.up, radius, this.pos);
             continue;
           }
+          if (d2 >= radius * radius) continue;
           const d = Math.sqrt(d2);
+          const n = vec3(dx / d, dy / d, dz / d);
+          const ground = dot(n, this.up) > 0.35;
+          if (feet && !ground) continue;
           const push = (radius - d) / d;
           this.pos[0] += dx * push;
           this.pos[1] += dy * push;
           this.pos[2] += dz * push;
-          // Cancel velocity into the voxel.
-          const n = vec3(dx / d, dy / d, dz / d);
           const vn = dot(this.vel, n);
           if (vn < 0) madd(this.vel, n, -vn, this.vel);
+          if (ground) this.onGround = true;
         }
       }
     }

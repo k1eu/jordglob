@@ -13,7 +13,7 @@ bun install
 bun run dev
 ```
 
-Open `http://localhost:5173`. Click the canvas to capture the mouse.
+Open `http://localhost:5173`. Click **CLICK TO PLAY** (anywhere on the overlay). Pointer lock captures the mouse; if the browser denies it (some macOS Chrome setups), look with click-drag instead. Esc pauses and brings the overlay back.
 
 Bun is the package manager and runtime; Vite is the bundler/dev server (`bun --bun vite`). WGSL lives in `src/shaders/*.wgsl` and is imported with Vite `?raw`. Shader edits hot-reload pipelines without regenerating the planet.
 
@@ -25,6 +25,8 @@ Useful query flags:
 
 ```bash
 bun run typecheck
+bun run test:walk          # headless spawn + WASD physics
+bun run test:walk-browser  # Playwright: click overlay, hold W (needs bun run dev)
 bun run build
 bun run preview
 ```
@@ -48,7 +50,7 @@ google-chrome --no-sandbox --enable-unsafe-webgpu \
 | Input | Action |
 | --- | --- |
 | WASD | Move (tangent to the planet) |
-| Mouse | Look (pointer lock) |
+| Mouse | Look (pointer lock, or click-drag if lock is denied) |
 | Space | Jump / fly up |
 | Shift | Sprint / fly faster |
 | Ctrl or C | Fly down |
@@ -58,7 +60,7 @@ google-chrome --no-sandbox --enable-unsafe-webgpu \
 | 1–8 / wheel | Hotbar |
 | R | Respawn |
 | L | Save edits to `localStorage` |
-| Esc | Release mouse |
+| Esc | Pause (show overlay) / release mouse |
 
 Gravity always points at the planet center. Flight lets you leave the atmosphere, orbit, and come back down.
 
@@ -110,5 +112,7 @@ Screenshots and a ~48s cinematic (`?demo=1`) live in `artifacts/`:
 - `gameplay.mp4` — walk / dig / place / fly to space
 - `05_bun_verify.png` — orbit still after the Bun-only serve path
 - `06_vite_bun.png` — orbit still after bringing Vite back under Bun
+- `07_overlay.png` / `08_after_click.png` / `09_walking.png` / `10_walk_horizon.png` — click-to-play then real WASD walk
+- `walking.mp4` — Playwright recording: overlay click, then holding W on the surface
 
 On SwiftShader the HUD will read ~13–15 fps; a normal laptop GPU is the 60 fps target.

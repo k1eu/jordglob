@@ -58,12 +58,43 @@ export class Hud {
     else this.overlay.classList.remove("hidden");
   }
 
+  onPlay(fn: () => void): void {
+    const go = (e: Event) => {
+      e.stopPropagation();
+      fn();
+    };
+    this.overlay.addEventListener("click", go);
+    this.overlay.tabIndex = 0;
+    this.overlay.addEventListener("keydown", (e) => {
+      if (e.code === "Enter" || e.code === "Space") go(e);
+    });
+  }
+
+  isOverlayHidden(): boolean {
+    return this.overlay.classList.contains("hidden");
+  }
+
   hideOverlay(): void {
     this.overlay.classList.add("hidden");
   }
 
   showOverlay(): void {
     this.overlay.classList.remove("hidden");
+  }
+
+  setDragHint(on: boolean): void {
+    let hint = document.getElementById("look-hint");
+    if (on) {
+      if (!hint) {
+        hint = document.createElement("div");
+        hint.id = "look-hint";
+        hint.textContent = "Click-drag to look · Esc pause";
+        document.body.append(hint);
+      }
+      hint.classList.remove("hidden");
+    } else {
+      hint?.classList.add("hidden");
+    }
   }
 
   unavailable(msg: string): void {

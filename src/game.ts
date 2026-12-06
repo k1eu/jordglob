@@ -25,6 +25,9 @@ export class Game {
   private seed: number;
   private dirty = new Set<number>();
   private pointerLocked = false;
+  private playing = false;
+  private dragLook = false;
+  private dragging = false;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -84,6 +87,7 @@ export class Game {
     this.running = true;
     this.last = performance.now();
     this.demoOrigin = this.last;
+    this.publishDebug();
     requestAnimationFrame((t) => this.frame(t));
   }
 
@@ -103,8 +107,10 @@ export class Game {
   }
 
   private bindInput(): void {
+    this.hud.onPlay(() => this.enterPlay());
+    this.canvas.tabIndex = 0;
     window.addEventListener("keydown", (e) => {
-      this.keys.add(e.code);
+      for (const c of keyCodes(e)) this.keys.add(c);
       if (e.code === "KeyF") this.player.flying = !this.player.flying;
       if (e.code === "Digit1" || e.code === "Digit2" || e.code === "Digit3" || e.code === "Digit4" ||
           e.code === "Digit5" || e.code === "Digit6" || e.code === "Digit7" || e.code === "Digit8") {
@@ -112,37 +118,93 @@ export class Game {
       }
       if (e.code === "KeyR") this.player.spawnAt(this.world);
       if (e.code === "KeyL") this.save();
-      if (e.code === "Escape") document.exitPointerLock();
+      if (e.code === "Escape") {
+        if (this.playing && !this.demo) this.pause();
+        else document.exitPointerLock();
+      }
       if (["Space", "KeyW", "KeyA", "KeyS", "KeyD"].includes(e.code)) e.preventDefault();
     });
-    window.addEventListener("keyup", (e) => this.keys.delete(e.code));
+    window.addEventListener("keyup", (e) => {
+      for (const c of keyCodes(e)) this.keys.delete(c);
+    });
     this.canvas.addEventListener("click", (e) => {
       if (this.demo) return;
-      if (!this.pointerLocked) {
-        this.canvas.requestPointerLock();
-        this.hud.hideOverlay();
+      if (!this.playing) {
+        this.enterPlay();
         return;
       }
-      if (e.button === 0) this.edit(true);
+      if (this.pointerLocked && e.button === 0) this.edit(true);
     });
     this.canvas.addEventListener("mousedown", (e) => {
-      if (!this.pointerLocked || this.demo) return;
-      if (e.button === 0) this.edit(true);
-      if (e.button === 2) this.edit(false);
+      if (this.demo) return;
+      if (!this.playing) {
+        this.enterPlay();
+        return;
+      }
+      if (e.button === 0) {
+        this.dragging = true;
+        if (this.pointerLocked || this.dragLook) this.edit(true);
+      }
+      if (e.button === 2 && this.playing) this.edit(false);
     });
+    window.addEventListener("mouseup", () => { this.dragging = false; });
     this.canvas.addEventListener("contextmenu", (e) => e.preventDefault());
     document.addEventListener("pointerlockchange", () => {
       this.pointerLocked = document.pointerLockElement === this.canvas;
-      if (!this.pointerLocked && !this.demo && !this.shot) this.hud.showOverlay();
+      if (this.pointerLocked) {
+        this.dragLook = false;
+        this.hud.setDragHint(false);
+      } else if (this.playing && !this.demo && !this.shot) {
+        this.dragLook = true;
+        this.hud.setDragHint(true);
+      }
     });
     window.addEventListener("mousemove", (e) => {
-      if (!this.pointerLocked || this.demo) return;
-      this.player.applyLook(e.movementX, e.movementY);
+      if (this.demo || !this.playing) return;
+      if (this.pointerLocked || (this.dragLook && this.dragging)) {
+        this.player.applyLook(e.movementX, e.movementY);
+      }
     });
     window.addEventListener("wheel", (e) => {
-      if (!this.pointerLocked && !this.demo) return;
+      if (!this.playing && !this.demo) return;
       this.player.hotbar = (this.player.hotbar + (e.deltaY > 0 ? 1 : 7)) % 8;
     }, { passive: true });
+  }
+
+  enterPlay(): void {
+    if (this.demo || this.shot) return;
+    if (!this.renderer) return;
+    this.playing = true;
+    this.hud.hideOverlay();
+    this.canvas.focus();
+    this.tryPointerLock();
+  }
+
+  private pause(): void {
+    this.playing = false;
+    this.dragLook = false;
+    this.dragging = false;
+    this.hud.setDragHint(false);
+    this.hud.showOverlay();
+    if (this.pointerLocked) document.exitPointerLock();
+  }
+
+  private tryPointerLock(): void {
+    const req = this.canvas.requestPointerLock();
+    const fail = (): void => {
+      this.dragLook = true;
+      this.hud.setDragHint(true);
+    };
+    if (req && typeof (req as Promise<void>).then === "function") {
+      (req as Promise<void>).then(() => {
+        this.dragLook = false;
+        this.hud.setDragHint(false);
+      }).catch(fail);
+    } else {
+      queueMicrotask(() => {
+        if (document.pointerLockElement !== this.canvas) fail();
+      });
+    }
   }
 
   private edit(dig: boolean): void {
@@ -222,7 +284,7 @@ export class Game {
 
     if (this.shot && !this.demo) this.poseShot();
     else if (this.demo) this.driveDemo(dt);
-    else this.driveInput(dt);
+    else if (this.playing) this.driveInput(dt);
 
     (globalThis as unknown as { __ready?: boolean; __demoT?: number }).__ready = true;
     (globalThis as unknown as { __demoT?: number }).__demoT = this.demoT;
@@ -236,7 +298,24 @@ export class Game {
       time: now / 1000,
     });
     this.hud.tick(dt, this.player);
+    this.publishDebug();
     requestAnimationFrame((t) => this.frame(t));
+  }
+
+  private publishDebug(): void {
+    const planet = vec3(CENTER, CENTER, CENTER);
+    const r = len(sub(this.player.pos, planet));
+    (globalThis as unknown as { __jord?: unknown }).__jord = {
+      ready: this.running,
+      playing: this.playing,
+      overlayHidden: this.hud.isOverlayHidden(),
+      pos: [...this.player.pos],
+      up: [...this.player.up],
+      onGround: this.player.onGround,
+      flying: this.player.flying,
+      altitude: r - 52.15,
+      keys: [...this.keys],
+    };
   }
 
   private driveInput(dt: number): void {
@@ -435,6 +514,21 @@ export class Game {
 function orthonormal(up: Vec3): Vec3 {
   const ref: Vec3 = Math.abs(up[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
   return normalize(cross(ref, up));
+}
+
+function keyCodes(e: KeyboardEvent): string[] {
+  const out = [e.code];
+  const k = e.key;
+  if (k === "w" || k === "W") out.push("KeyW");
+  if (k === "a" || k === "A") out.push("KeyA");
+  if (k === "s" || k === "S") out.push("KeyS");
+  if (k === "d" || k === "D") out.push("KeyD");
+  if (k === "f" || k === "F") out.push("KeyF");
+  if (k === "r" || k === "R") out.push("KeyR");
+  if (k === "l" || k === "L") out.push("KeyL");
+  if (k === "c" || k === "C") out.push("KeyC");
+  if (k === " ") out.push("Space");
+  return out;
 }
 
 function yieldFrame(): Promise<void> {
