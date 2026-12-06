@@ -1,6 +1,6 @@
 import { generateWorld } from "./generate";
 import { meshChunk } from "./mesh";
-import { add, copy, cross, normalize, scale, sub, vec3, type Vec3 } from "./math";
+import { copy, cross, dot, len, normalize, scale, sub, vec3, type Vec3 } from "./math";
 import { Player, tryDig, tryPlace } from "./player";
 import { createRenderer, type Renderer } from "./renderer";
 import { Hud } from "./hud";
@@ -18,7 +18,9 @@ export class Game {
   private running = false;
   private last = 0;
   private demo: boolean;
+  private shot: string | null;
   private demoT = 0;
+  private demoOrigin = 0;
   private seed: number;
   private dirty = new Set<number>();
   private pointerLocked = false;
@@ -27,6 +29,7 @@ export class Game {
     this.canvas = canvas;
     const params = new URLSearchParams(location.search);
     this.demo = params.has("demo") || params.get("cinematic") === "1";
+    this.shot = params.get("shot");
     const s = Number(params.get("seed"));
     this.seed = Number.isFinite(s) && params.has("seed") ? (s | 0) : 1337;
   }
@@ -39,8 +42,9 @@ export class Game {
     this.hud.setLoading(0.02, "Requesting WebGPU adapter");
     this.renderer = await createRenderer(this.canvas);
     if (!this.renderer) {
+      const extra = (globalThis as unknown as { __gpuInitError?: string }).__gpuInitError ?? "";
       this.hud.unavailable(
-        "This browser did not expose <code>navigator.gpu</code>, or no adapter could be created.",
+        `This browser did not expose <code>navigator.gpu</code>, or creating the device/pipeline failed. ${extra}`,
       );
       return;
     }
@@ -50,7 +54,11 @@ export class Game {
     this.world = generateWorld(this.seed, (d, t, label) => {
       this.hud.setLoading(0.1 + 0.35 * (d / Math.max(t, 1)), label);
     });
-    this.loadEdits();
+    if (!this.demo) this.loadEdits();
+    if (this.shot === "coast") {
+      this.world.spawn = this.world.coast;
+      this.world.spawnLook = this.world.coastLook;
+    }
     this.player.spawnAt(this.world);
 
     this.hud.setLoading(0.5, "Meshing continents");
@@ -71,16 +79,22 @@ export class Game {
       }
     }
 
-    this.hud.ready(this.demo);
+    this.hud.ready(this.demo || !!this.shot);
     this.running = true;
     this.last = performance.now();
+    this.demoOrigin = this.last;
     requestAnimationFrame((t) => this.frame(t));
   }
 
   private fit(): void {
     const dpr = Math.min(devicePixelRatio || 1, 2);
-    this.canvas.width = Math.floor(this.canvas.clientWidth * dpr);
-    this.canvas.height = Math.floor(this.canvas.clientHeight * dpr);
+    const w = Math.max(1, Math.floor(this.canvas.clientWidth * dpr));
+    const h = Math.max(1, Math.floor(this.canvas.clientHeight * dpr));
+    if (this.canvas.width === w && this.canvas.height === h) return;
+    this.canvas.width = w;
+    this.canvas.height = h;
+    this.renderer?.configureSurface();
+    this.renderer?.resize();
   }
 
   private bindInput(): void {
@@ -114,7 +128,7 @@ export class Game {
     this.canvas.addEventListener("contextmenu", (e) => e.preventDefault());
     document.addEventListener("pointerlockchange", () => {
       this.pointerLocked = document.pointerLockElement === this.canvas;
-      if (!this.pointerLocked && !this.demo) this.hud.showOverlay();
+      if (!this.pointerLocked && !this.demo && !this.shot) this.hud.showOverlay();
     });
     window.addEventListener("mousemove", (e) => {
       if (!this.pointerLocked || this.demo) return;
@@ -197,12 +211,16 @@ export class Game {
 
   private frame(now: number): void {
     if (!this.running || !this.renderer) return;
-    const dt = Math.min(0.05, (now - this.last) / 1000);
+    const dt = Math.min(0.08, (now - this.last) / 1000);
     this.last = now;
     this.fit();
 
-    if (this.demo) this.driveDemo(dt);
+    if (this.shot && !this.demo) this.poseShot();
+    else if (this.demo) this.driveDemo(dt);
     else this.driveInput(dt);
+
+    (globalThis as unknown as { __ready?: boolean; __demoT?: number }).__ready = true;
+    (globalThis as unknown as { __demoT?: number }).__demoT = this.demoT;
 
     const eye = this.player.eye();
     this.renderer.draw({
@@ -229,47 +247,182 @@ export class Game {
   }
 
   private driveDemo(dt: number): void {
-    this.demoT += dt;
+    this.demoT = (performance.now() - this.demoOrigin) / 1000;
     const t = this.demoT;
     const spawn = this.world.spawn;
-    const up0 = normalize(sub(spawn, vec3(CENTER, CENTER, CENTER)));
+    const center = vec3(CENTER, CENTER, CENTER);
+    const up0 = normalize(sub(spawn, center));
     const east = orthonormal(up0);
+    let look = copy(this.world.spawnLook);
+    look = sub(look, scale(up0, dot(look, up0)));
+    if (len(look) < 1e-3) look = east;
+    normalize(look, look);
 
-    if (t < 3.2) {
-      this.player.pos = copy(spawn);
-      this.player.yaw = 0.15 + t * 0.18;
-      this.player.pitch = -0.12;
-      this.player.flying = false;
-      this.player.update(this.world, dt, { x: 0, z: 0, jump: false, sprint: false, crouch: false });
-    } else if (t < 11) {
-      this.player.flying = false;
-      this.player.yaw = 0.4;
-      this.player.pitch = -0.05;
-      this.player.update(this.world, dt, { x: 0, z: 1, jump: false, sprint: false, crouch: false });
-    } else if (t < 16) {
-      this.player.pitch = 0.55;
-      this.player.update(this.world, dt, { x: 0, z: 0.15, jump: false, sprint: false, crouch: false });
-      if (Math.floor(t * 2) !== Math.floor((t - dt) * 2)) this.edit(true);
-    } else if (t < 20) {
-      this.player.hotbar = 2;
-      this.player.pitch = 0.45;
-      this.player.update(this.world, dt, { x: 0, z: 0, jump: false, sprint: false, crouch: false });
-      if (Math.floor(t * 1.6) !== Math.floor((t - dt) * 1.6)) this.edit(false);
-    } else if (t < 34) {
+    const north = normalize(cross(up0, east));
+    if (t < 0.05) this.player.yaw = Math.atan2(dot(look, east), dot(look, north));
+
+    if (t < 10) {
+      // Hover above the canopy so the forest and curved horizon read clearly.
       this.player.flying = true;
-      this.player.pitch = 0.55;
-      this.player.update(this.world, dt, { x: 0, z: -0.2, jump: true, sprint: t > 24, crouch: false });
+      this.player.yaw += dt * 0.12;
+      this.player.pitch = -0.28;
+      this.player.pos[0] = spawn[0] + up0[0] * 3.0;
+      this.player.pos[1] = spawn[1] + up0[1] * 3.0;
+      this.player.pos[2] = spawn[2] + up0[2] * 3.0;
+      this.player.vel[0] = 0;
+      this.player.vel[1] = 0;
+      this.player.vel[2] = 0;
+      this.player.update(this.world, dt, { x: 0, z: 0, jump: false, sprint: false, crouch: false });
+      this.player.pos[0] = spawn[0] + up0[0] * 3.0;
+      this.player.pos[1] = spawn[1] + up0[1] * 3.0;
+      this.player.pos[2] = spawn[2] + up0[2] * 3.0;
+    } else if (t < 14) {
+      this.player.flying = false;
+      this.player.pitch = -0.08;
+      this.player.update(this.world, dt, { x: 0, z: 0.45, jump: false, sprint: false, crouch: false });
+    } else if (t < 20) {
+      this.player.pitch = -0.48;
+      this.player.update(this.world, dt, { x: 0, z: 0, jump: false, sprint: false, crouch: false });
+      if (Math.floor(t * 2) !== Math.floor((t - dt) * 2)) this.edit(true);
+    } else if (t < 24) {
+      this.player.hotbar = 2;
+      this.player.pitch = -0.42;
+      this.player.update(this.world, dt, { x: 0, z: 0, jump: false, sprint: false, crouch: false });
+      if (Math.floor(t * 1.5) !== Math.floor((t - dt) * 1.5)) this.edit(false);
     } else {
       this.player.flying = true;
-      const r = 52 + 78;
-      const a = (t - 34) * 0.18;
-      const p = add(vec3(CENTER, CENTER, CENTER), add(scale(up0, r * 0.15), add(scale(east, Math.cos(a) * r), scale(cross(up0, east), Math.sin(a) * r))));
-      this.player.pos = p;
-      const to = normalize(sub(vec3(CENTER, CENTER, CENTER), p));
-      this.player.up = normalize(sub(p, vec3(CENTER, CENTER, CENTER)));
-      this.player.forward = to;
-      this.player.right = normalize(cross(this.player.forward, this.player.up));
-      this.player.vel = vec3();
+      this.player.vel[0] = 0;
+      this.player.vel[1] = 0;
+      this.player.vel[2] = 0;
+      const k = Math.min(1, Math.max(0, (t - 24) / 14));
+      const ease = k * k * (3 - 2 * k);
+      const r0 = 58;
+      const r = r0 + 118 * ease;
+      const spin = (t - 24) * 0.22;
+      const tilt = 0.7;
+      const cx = CENTER;
+      const cy = CENTER;
+      const cz = CENTER;
+      const ex = east[0];
+      const ey = east[1];
+      const ez = east[2];
+      const nx = up0[1] * ez - up0[2] * ey;
+      const ny = up0[2] * ex - up0[0] * ez;
+      const nz = up0[0] * ey - up0[1] * ex;
+      this.player.pos[0] = cx + up0[0] * r * Math.cos(tilt) + ex * r * Math.sin(tilt) * Math.cos(spin) + nx * r * Math.sin(tilt) * Math.sin(spin);
+      this.player.pos[1] = cy + up0[1] * r * Math.cos(tilt) + ey * r * Math.sin(tilt) * Math.cos(spin) + ny * r * Math.sin(tilt) * Math.sin(spin);
+      this.player.pos[2] = cz + up0[2] * r * Math.cos(tilt) + ez * r * Math.sin(tilt) * Math.cos(spin) + nz * r * Math.sin(tilt) * Math.sin(spin);
+      const px = this.player.pos[0] - cx;
+      const py = this.player.pos[1] - cy;
+      const pz = this.player.pos[2] - cz;
+      const pl = Math.hypot(px, py, pz) || 1;
+      this.player.forward[0] = -px / pl;
+      this.player.forward[1] = -py / pl;
+      this.player.forward[2] = -pz / pl;
+      let ux = up0[0];
+      let uy = up0[1];
+      let uz = up0[2];
+      const ud = ux * this.player.forward[0] + uy * this.player.forward[1] + uz * this.player.forward[2];
+      ux -= this.player.forward[0] * ud;
+      uy -= this.player.forward[1] * ud;
+      uz -= this.player.forward[2] * ud;
+      const ul = Math.hypot(ux, uy, uz);
+      if (ul < 1e-4) {
+        ux = east[0];
+        uy = east[1];
+        uz = east[2];
+      } else {
+        ux /= ul;
+        uy /= ul;
+        uz /= ul;
+      }
+      this.player.up[0] = ux;
+      this.player.up[1] = uy;
+      this.player.up[2] = uz;
+      this.player.right[0] = this.player.forward[1] * uz - this.player.forward[2] * uy;
+      this.player.right[1] = this.player.forward[2] * ux - this.player.forward[0] * uz;
+      this.player.right[2] = this.player.forward[0] * uy - this.player.forward[1] * ux;
+    }
+  }
+
+  private poseShot(): void {
+    const spawn = this.world.spawn;
+    const center = vec3(CENTER, CENTER, CENTER);
+    const up0 = normalize(sub(spawn, center));
+    const east = orthonormal(up0);
+    if (this.shot === "forest") {
+      this.player.flying = true;
+      this.player.pitch = -0.28;
+      this.player.pos[0] = spawn[0] + up0[0] * 3.0;
+      this.player.pos[1] = spawn[1] + up0[1] * 3.0;
+      this.player.pos[2] = spawn[2] + up0[2] * 3.0;
+      this.player.update(this.world, 0, { x: 0, z: 0, jump: false, sprint: false, crouch: false });
+      this.player.pos[0] = spawn[0] + up0[0] * 3.0;
+      this.player.pos[1] = spawn[1] + up0[1] * 3.0;
+      this.player.pos[2] = spawn[2] + up0[2] * 3.0;
+      return;
+    }
+    if (this.shot === "coast") {
+      this.player.flying = true;
+      let look = copy(this.world.coastLook);
+      look = sub(look, scale(up0, dot(look, up0)));
+      if (len(look) < 1e-3) look = east;
+      normalize(look, look);
+      look = normalize(vec3(
+        look[0] - up0[0] * 0.22,
+        look[1] - up0[1] * 0.22,
+        look[2] - up0[2] * 0.22,
+      ));
+      this.player.pos[0] = spawn[0] + up0[0] * 3.6 - look[0] * 7.5;
+      this.player.pos[1] = spawn[1] + up0[1] * 3.6 - look[1] * 7.5;
+      this.player.pos[2] = spawn[2] + up0[2] * 3.6 - look[2] * 7.5;
+      this.player.forward[0] = look[0];
+      this.player.forward[1] = look[1];
+      this.player.forward[2] = look[2];
+      let ux = up0[0], uy = up0[1], uz = up0[2];
+      const ud = ux * look[0] + uy * look[1] + uz * look[2];
+      ux -= look[0] * ud; uy -= look[1] * ud; uz -= look[2] * ud;
+      const ul = Math.hypot(ux, uy, uz) || 1;
+      this.player.up[0] = ux / ul;
+      this.player.up[1] = uy / ul;
+      this.player.up[2] = uz / ul;
+      this.player.right[0] = look[1] * this.player.up[2] - look[2] * this.player.up[1];
+      this.player.right[1] = look[2] * this.player.up[0] - look[0] * this.player.up[2];
+      this.player.right[2] = look[0] * this.player.up[1] - look[1] * this.player.up[0];
+      return;
+    }
+    if (this.shot === "space") {
+      const r = 168;
+      const tilt = 0.62;
+      const spin = 0.9;
+      const nx = up0[1] * east[2] - up0[2] * east[1];
+      const ny = up0[2] * east[0] - up0[0] * east[2];
+      const nz = up0[0] * east[1] - up0[1] * east[0];
+      this.player.flying = true;
+      this.player.pos[0] = CENTER + up0[0] * r * Math.cos(tilt) + east[0] * r * Math.sin(tilt) * Math.cos(spin) + nx * r * Math.sin(tilt) * Math.sin(spin);
+      this.player.pos[1] = CENTER + up0[1] * r * Math.cos(tilt) + east[1] * r * Math.sin(tilt) * Math.cos(spin) + ny * r * Math.sin(tilt) * Math.sin(spin);
+      this.player.pos[2] = CENTER + up0[2] * r * Math.cos(tilt) + east[2] * r * Math.sin(tilt) * Math.cos(spin) + nz * r * Math.sin(tilt) * Math.sin(spin);
+      const px = this.player.pos[0] - CENTER;
+      const py = this.player.pos[1] - CENTER;
+      const pz = this.player.pos[2] - CENTER;
+      const pl = Math.hypot(px, py, pz) || 1;
+      this.player.forward[0] = -px / pl;
+      this.player.forward[1] = -py / pl;
+      this.player.forward[2] = -pz / pl;
+      let ux = up0[0];
+      let uy = up0[1];
+      let uz = up0[2];
+      const ud = ux * this.player.forward[0] + uy * this.player.forward[1] + uz * this.player.forward[2];
+      ux -= this.player.forward[0] * ud;
+      uy -= this.player.forward[1] * ud;
+      uz -= this.player.forward[2] * ud;
+      const ul = Math.hypot(ux, uy, uz) || 1;
+      this.player.up[0] = ux / ul;
+      this.player.up[1] = uy / ul;
+      this.player.up[2] = uz / ul;
+      this.player.right[0] = this.player.forward[1] * this.player.up[2] - this.player.forward[2] * this.player.up[1];
+      this.player.right[1] = this.player.forward[2] * this.player.up[0] - this.player.forward[0] * this.player.up[2];
+      this.player.right[2] = this.player.forward[0] * this.player.up[1] - this.player.forward[1] * this.player.up[0];
     }
   }
 }

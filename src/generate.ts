@@ -20,10 +20,11 @@ function heightField(dir: Vec3, seed: number): number {
   const wy = dir[1] * 2.05 + fbm3(dir[0] + 20, dir[1], dir[2], seed + 11, 3) * 0.55;
   const wz = dir[2] * 2.05 + fbm3(dir[0], dir[1] + 20, dir[2], seed + 19, 3) * 0.55;
   const continent = fbm3(wx, wy, wz, seed, 5);
-  const detail = fbm3(dir[0] * 8.5, dir[1] * 8.5, dir[2] * 8.5, seed + 3, 4) * 0.18;
+  const detail = fbm3(dir[0] * 8.5, dir[1] * 8.5, dir[2] * 8.5, seed + 3, 4) * 0.16;
   const ridge = ridged3(wx * 1.6, wy * 1.6, wz * 1.6, seed + 29, 4);
-  const mountainMask = Math.max(0, continent - 0.12);
-  return continent * 0.85 + detail + ridge * ridge * mountainMask * 0.9;
+  const mountainMask = Math.max(0, continent - 0.04);
+  // Bias upward so continents cover ~half the globe; oceans still read from orbit.
+  return continent * 0.70 + 0.28 + detail + ridge * ridge * mountainMask * 0.82;
 }
 
 function moistureOf(dir: Vec3, seed: number): number {
@@ -52,7 +53,7 @@ export function generateWorld(seed: number, onProgress?: GenProgress): World {
         const r = Math.sqrt(r2);
         dirOf(x, y, z, dir);
         const h = heightField(dir, seed);
-        const surface = SEA_LEVEL + 0.6 + h * 9.2;
+        const surface = SEA_LEVEL - 1.6 + h * 11.5;
         if (r > surface) continue;
 
         const moist = moistureOf(dir, seed);
@@ -71,20 +72,20 @@ export function generateWorld(seed: number, onProgress?: GenProgress): World {
         } else if (surface < SEA_LEVEL + 0.55) {
           id = depth < 1.2 ? Block.Sand : depth < 3.2 ? Block.Sand : Block.Gravel;
           if (depth > 2.4 && hash3(x, y, z) < 0.18) id = Block.Clay;
-        } else if (polar > 0.78 && surface > SEA_LEVEL + 1.2) {
+        } else if (polar > 0.88 && surface > SEA_LEVEL + 1.2) {
           id = depth < 1.4 ? Block.Snow : Block.Stone;
         } else if (h > 0.42 && depth < 2.2) {
           id = polar > 0.62 ? Block.Snow : Block.Stone;
           if (depth > 0.6 && hash3(x + 3, y, z) < 0.35) id = Block.Gravel;
         } else if (depth < 1.05) {
-          id = surface < SEA_LEVEL + 1.65 ? Block.Sand : Block.Grass;
+          id = surface < SEA_LEVEL + 1.15 ? Block.Sand : Block.Grass;
         } else if (depth < 3.4) {
           id = Block.Dirt;
         } else {
           id = Block.Stone;
         }
 
-        if (moist < -0.18 && id === Block.Grass && surface < SEA_LEVEL + 4) {
+        if (moist < -0.38 && id === Block.Grass && surface < SEA_LEVEL + 3.2) {
           id = Block.Sand;
         }
         voxels[i] = id;
@@ -102,37 +103,40 @@ export function generateWorld(seed: number, onProgress?: GenProgress): World {
   return world;
 }
 
+function randomDir(rng: () => number, out: Vec3): Vec3 {
+  const u = rng() * 2 - 1;
+  const t = rng() * Math.PI * 2;
+  const s = Math.sqrt(Math.max(0, 1 - u * u));
+  out[0] = s * Math.cos(t);
+  out[1] = u;
+  out[2] = s * Math.sin(t);
+  return out;
+}
+
 function plantTrees(voxels: Uint8Array, seed: number, onProgress?: GenProgress): void {
   const rng = mulberry32(seed ^ 0x9e3779b9);
   const dir: Vec3 = vec3();
   let planted = 0;
-  const attempts = 2800;
-  for (let n = 0; n < attempts; n++) {
-    const x = 2 + Math.floor(rng() * (SIZE - 4));
-    const y = 2 + Math.floor(rng() * (SIZE - 4));
-    const z = 2 + Math.floor(rng() * (SIZE - 4));
-    const dx = x - CENTER;
-    const dy = y - CENTER;
-    const dz = z - CENTER;
-    const r = Math.hypot(dx, dy, dz);
-    if (r < SEA_LEVEL + 2 || r > OUTER_RADIUS - 2) continue;
-    dirOf(x, y, z, dir);
+  for (let n = 0; n < 9000; n++) {
+    randomDir(rng, dir);
     const h = heightField(dir, seed);
-    const surface = SEA_LEVEL + 0.6 + h * 9.2;
-    if (Math.abs(r - surface) > 1.35) continue;
-    if (h > 0.38) continue;
-    if (Math.abs(dir[1]) > 0.74) continue;
-    const moist = moistureOf(dir, seed);
-    if (moist < 0.02) continue;
+    const surface = SEA_LEVEL - 1.6 + h * 11.5;
+    if (surface < SEA_LEVEL + 1.5) continue;
+    if (h > 0.40) continue;
+    if (Math.abs(dir[1]) > 0.78) continue;
+    if (moistureOf(dir, seed) < -0.12) continue;
+    const x = Math.round(CENTER + dir[0] * surface);
+    const y = Math.round(CENTER + dir[1] * surface);
+    const z = Math.round(CENTER + dir[2] * surface);
     const i = x + SIZE * (y + SIZE * z);
+    if (i < 0 || i >= voxels.length) continue;
     if (voxels[i] !== Block.Grass) continue;
-    if (rng() > 0.62) continue;
-
+    if (rng() > 0.58) continue;
     const trunk = 4 + Math.floor(rng() * 4);
-    const leafR = 2 + (rng() > 0.7 ? 1 : 0);
+    const leafR = 2 + (rng() > 0.55 ? 1 : 0);
     placeTree(voxels, x, y, z, dir, trunk, leafR);
     planted++;
-    if (planted > 520) break;
+    if (planted > 1100) break;
   }
   onProgress?.(1, 1, `Grew ${planted} trees`);
 }
@@ -201,7 +205,7 @@ function plantClouds(voxels: Uint8Array, seed: number): void {
     const phi = Math.acos(2 * rng() - 1);
     const dir = vec3(Math.sin(phi) * Math.cos(theta), Math.cos(phi), Math.sin(phi) * Math.sin(theta));
     const h = heightField(dir, seed);
-    const surface = SEA_LEVEL + 0.6 + h * 9.2;
+    const surface = SEA_LEVEL - 1.6 + h * 11.5;
     const cr = surface + 11 + rng() * 6;
     const cx = CENTER + dir[0] * cr;
     const cy = CENTER + dir[1] * cr;
@@ -229,43 +233,90 @@ function pickSpawn(world: World, seed: number): void {
   let bestLook = vec3(1, 0, 0);
   const dir: Vec3 = vec3();
 
-  for (let n = 0; n < 1800; n++) {
-    const x = 4 + Math.floor(rng() * (SIZE - 8));
-    const y = 4 + Math.floor(rng() * (SIZE - 8));
-    const z = 4 + Math.floor(rng() * (SIZE - 8));
+  for (let n = 0; n < 7000; n++) {
+    randomDir(rng, dir);
+    const h = heightField(dir, seed);
+    const surface = SEA_LEVEL - 1.6 + h * 11.5;
+    if (surface < SEA_LEVEL + 3.0) continue;
+    const x = Math.round(CENTER + dir[0] * surface);
+    const y = Math.round(CENTER + dir[1] * surface);
+    const z = Math.round(CENTER + dir[2] * surface);
     if (world.get(x, y, z) !== Block.Grass) continue;
-    dirOf(x, y, z, dir);
     const step = dominantStep(dir);
-    const above = world.get(x + step[0], y + step[1], z + step[2]);
-    const above2 = world.get(x + step[0] * 2, y + step[1] * 2, z + step[2] * 2);
-    if (above !== Block.Air || above2 !== Block.Air) continue;
-    const r = Math.hypot(x - CENTER, y - CENTER, z - CENTER);
-    if (r < SEA_LEVEL + 2.4) continue;
+    if (world.get(x + step[0], y + step[1], z + step[2]) !== Block.Air) continue;
+    if (world.get(x + step[0] * 2, y + step[1] * 2, z + step[2] * 2) !== Block.Air) continue;
 
-    let leaves = 0;
-    for (let oz = -8; oz <= 8; oz++) {
-      for (let oy = -8; oy <= 8; oy++) {
-        for (let ox = -8; ox <= 8; ox++) {
-          const id = world.get(x + ox, y + oy, z + oz);
-          if (id === Block.Leaves) leaves++;
+    let near = 0;
+    let mid = 0;
+    for (let oz = -18; oz <= 18; oz++) {
+      for (let oy = -10; oy <= 10; oy++) {
+        for (let ox = -18; ox <= 18; ox++) {
+          if (world.get(x + ox, y + oy, z + oz) !== Block.Leaves) continue;
+          const d = Math.hypot(ox, oy, oz);
+          if (d <= 5.5) near++;
+          else if (d <= 18) mid++;
         }
       }
     }
-    // Prefer forest clearings with trees in view, not underwater.
-    const score = leaves * 2 + (r - SEA_LEVEL) * 4;
-    if (leaves < 12) continue;
+    if (near > 8) continue;
+    if (mid < 18) continue;
+
+    const feet = vec3(x + 0.5, y + 0.5, z + 0.5);
+    maddInPlace(feet, dir, 2.2);
+    const eye = vec3(feet[0] + dir[0] * 1.55, feet[1] + dir[1] * 1.55, feet[2] + dir[2] * 1.55);
+    const look = bestClearLook(world, eye, dir);
+    if (!lookClear(world, eye, look, 5.5)) continue;
+
+    const score = mid * 3 - near * 12 + (surface - SEA_LEVEL) * 1.4;
     if (score > best) {
       best = score;
-      const feet = vec3(x + 0.5 + step[0] * 0.05, y + 0.5 + step[1] * 0.05, z + 0.5 + step[2] * 0.05);
-      maddInPlace(feet, dir, 2.05);
       bestPos = feet;
-      // Look toward a nearby tree-ish tangent.
-      const look = tangentTowardTrees(world, feet, dir);
       bestLook = look;
+    }
+  }
+  if (best < 0) {
+    for (let y = SIZE - 3; y > CENTER; y--) {
+      const x = Math.floor(CENTER);
+      const z = Math.floor(CENTER);
+      const id = world.get(x, y, z);
+      if (id !== Block.Air && world.get(x, y + 1, z) === Block.Air) {
+        bestPos = vec3(x + 0.5, y + 2.2, z + 0.5);
+        bestLook = vec3(1, 0, 0);
+        break;
+      }
     }
   }
   world.spawn = bestPos;
   world.spawnLook = bestLook;
+  pickCoast(world, seed);
+}
+
+function pickCoast(world: World, seed: number): void {
+  const rng = mulberry32(seed ^ 0x27d4eb2f);
+  const dir: Vec3 = vec3();
+  let best = -1;
+  for (let n = 0; n < 3500; n++) {
+    randomDir(rng, dir);
+    const h = heightField(dir, seed);
+    const surface = SEA_LEVEL - 1.6 + h * 11.5;
+    if (surface < SEA_LEVEL + 0.4 || surface > SEA_LEVEL + 2.4) continue;
+    const x = Math.round(CENTER + dir[0] * surface);
+    const y = Math.round(CENTER + dir[1] * surface);
+    const z = Math.round(CENTER + dir[2] * surface);
+    const id = world.get(x, y, z);
+    if (id !== Block.Sand && id !== Block.Grass) continue;
+    const step = dominantStep(dir);
+    if (world.get(x + step[0], y + step[1], z + step[2]) !== Block.Air) continue;
+    const score = (SEA_LEVEL + 1.6 - Math.abs(surface - SEA_LEVEL - 1.1)) * 10;
+    if (score > best) {
+      best = score;
+      const feet = vec3(x + 0.5, y + 0.5, z + 0.5);
+      maddInPlace(feet, dir, 2.4);
+      world.coast = feet;
+      const eye = vec3(feet[0] + dir[0] * 1.5, feet[1] + dir[1] * 1.5, feet[2] + dir[2] * 1.5);
+      world.coastLook = bestOceanLook(world, eye, dir);
+    }
+  }
 }
 
 function maddInPlace(a: Vec3, b: Vec3, s: number): void {
@@ -274,32 +325,89 @@ function maddInPlace(a: Vec3, b: Vec3, s: number): void {
   a[2] += b[2] * s;
 }
 
-function tangentTowardTrees(world: World, pos: Vec3, up: Vec3): Vec3 {
-  let acc = vec3();
-  for (let z = -10; z <= 10; z++) {
-    for (let y = -10; y <= 10; y++) {
-      for (let x = -10; x <= 10; x++) {
-        if (world.get(Math.floor(pos[0]) + x, Math.floor(pos[1]) + y, Math.floor(pos[2]) + z) !== Block.Leaves) {
-          continue;
-        }
-        acc[0] += x;
-        acc[1] += y;
-        acc[2] += z;
+function tangentBasis(up: Vec3): { east: Vec3; north: Vec3 } {
+  const ref: Vec3 = Math.abs(up[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+  const east = normalize(vec3(
+    up[1] * ref[2] - up[2] * ref[1],
+    up[2] * ref[0] - up[0] * ref[2],
+    up[0] * ref[1] - up[1] * ref[0],
+  ));
+  const north = normalize(vec3(
+    up[1] * east[2] - up[2] * east[1],
+    up[2] * east[0] - up[0] * east[2],
+    up[0] * east[1] - up[1] * east[0],
+  ));
+  return { east, north };
+}
+
+function lookClear(world: World, eye: Vec3, look: Vec3, dist: number): boolean {
+  for (let t = 0.6; t < dist; t += 0.35) {
+    const id = world.get(
+      Math.floor(eye[0] + look[0] * t),
+      Math.floor(eye[1] + look[1] * t),
+      Math.floor(eye[2] + look[2] * t),
+    );
+    if (id !== Block.Air && id !== Block.Cloud) return false;
+  }
+  return true;
+}
+
+function bestClearLook(world: World, eye: Vec3, up: Vec3): Vec3 {
+  const { east, north } = tangentBasis(up);
+  let best = north;
+  let bestScore = -1e9;
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const look = normalize(vec3(
+      north[0] * Math.cos(a) + east[0] * Math.sin(a) - up[0] * 0.12,
+      north[1] * Math.cos(a) + east[1] * Math.sin(a) - up[1] * 0.12,
+      north[2] * Math.cos(a) + east[2] * Math.sin(a) - up[2] * 0.12,
+    ));
+    if (!lookClear(world, eye, look, 5.5)) continue;
+    let trees = 0;
+    for (let t = 8; t < 20; t += 1.2) {
+      const px = Math.floor(eye[0] + look[0] * t);
+      const py = Math.floor(eye[1] + look[1] * t);
+      const pz = Math.floor(eye[2] + look[2] * t);
+      for (let o = -2; o <= 2; o++) {
+        if (world.get(px + o, py, pz) === Block.Leaves) trees++;
+        if (world.get(px, py + o, pz) === Block.Leaves) trees++;
+        if (world.get(px, py, pz + o) === Block.Leaves) trees++;
       }
     }
+    if (trees > bestScore) {
+      bestScore = trees;
+      best = look;
+    }
   }
-  const d = acc[0] * up[0] + acc[1] * up[1] + acc[2] * up[2];
-  acc[0] -= up[0] * d;
-  acc[1] -= up[1] * d;
-  acc[2] -= up[2] * d;
-  const l = Math.hypot(acc[0], acc[1], acc[2]);
-  if (l < 0.001) {
-    const ref: Vec3 = Math.abs(up[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
-    return normalize(vec3(
-      up[1] * ref[2] - up[2] * ref[1],
-      up[2] * ref[0] - up[0] * ref[2],
-      up[0] * ref[1] - up[1] * ref[0],
+  return best;
+}
+
+function bestOceanLook(world: World, eye: Vec3, up: Vec3): Vec3 {
+  const { east, north } = tangentBasis(up);
+  let best = east;
+  let bestScore = -1e9;
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * Math.PI * 2;
+    const look = normalize(vec3(
+      north[0] * Math.cos(a) + east[0] * Math.sin(a) - up[0] * 0.08,
+      north[1] * Math.cos(a) + east[1] * Math.sin(a) - up[1] * 0.08,
+      north[2] * Math.cos(a) + east[2] * Math.sin(a) - up[2] * 0.08,
     ));
+    if (!lookClear(world, eye, look, 6)) continue;
+    let open = 0;
+    for (let t = 4; t < 22; t += 1) {
+      const px = Math.floor(eye[0] + look[0] * t);
+      const py = Math.floor(eye[1] + look[1] * t);
+      const pz = Math.floor(eye[2] + look[2] * t);
+      const id = world.get(px, py, pz);
+      if (id === Block.Air || id === Block.Sand) open++;
+      if (id === Block.Grass || id === Block.Leaves) open -= 2;
+    }
+    if (open > bestScore) {
+      bestScore = open;
+      best = look;
+    }
   }
-  return normalize(acc);
+  return best;
 }

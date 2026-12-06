@@ -32,6 +32,8 @@ export class World {
   readonly edits: Map<number, number> = new Map();
   spawn: Vec3 = vec3(CENTER, SEA_LEVEL + 8, CENTER);
   spawnLook: Vec3 = vec3(1, 0, 0);
+  coast: Vec3 = vec3(CENTER, SEA_LEVEL + 4, CENTER);
+  coastLook: Vec3 = vec3(1, 0, 0);
 
   constructor(seed: number, voxels: Uint8Array) {
     this.seed = seed;

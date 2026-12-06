@@ -158,9 +158,13 @@ fn fs(i : VSOut) -> @location(0) vec4<f32> {
   let alt = length(U.camPos - U.center) - U.seaLevel;
   let space = smoothstep(18.0, 70.0, alt);
   col += vec3<f32>(starfield(rd) * mix(0.0, 1.0, space));
-  // Deep space backdrop
   let spaceCol = vec3<f32>(0.004, 0.006, 0.016);
   col = col + spaceCol * space;
+  let zenith = clamp(dot(rd, normalize(U.camPos - U.center)) * -0.5 + 0.5, 0.0, 1.0);
+  let groundSky = mix(vec3<f32>(0.55, 0.68, 0.82), vec3<f32>(0.12, 0.32, 0.72), zenith);
+  col = mix(groundSky, col, 0.78) * (1.0 - space) + col * space;
+  col = aces(col * 0.85);
+  col = pow(col, vec3<f32>(1.0 / 2.2));
   return vec4<f32>(col, 1.0);
 }
 `;
@@ -210,22 +214,23 @@ fn fs(i : VSOut) -> @location(0) vec4<f32> {
   let grain = triplanarNoise(i.world) * 0.08;
   var albedo = max(i.color * (0.96 + grain), vec3<f32>(0.0));
 
-  let wrap = max(dot(n, sun) * 0.55 + 0.45, 0.0);
+  let wrap = max(dot(n, sun) * 0.5 + 0.5, 0.0);
   let ndl = max(dot(n, sun), 0.0);
-  let hemi = mix(vec3<f32>(0.16, 0.12, 0.08), vec3<f32>(0.38, 0.52, 0.78), n.y * 0.15 + (dot(n, up) * 0.5 + 0.5) * 0.85);
-  let sunCol = vec3<f32>(1.05, 0.96, 0.82) * 1.55;
-  let spec = pow(max(dot(n, normalize(sun + view)), 0.0), 28.0) * ndl * 0.08;
-  let rim = pow(1.0 - max(dot(n, view), 0.0), 3.0) * 0.18 * vec3<f32>(0.45, 0.65, 1.0);
+  let hemi = mix(vec3<f32>(0.10, 0.08, 0.06), vec3<f32>(0.28, 0.40, 0.62), dot(n, up) * 0.5 + 0.5);
+  let sunCol = vec3<f32>(1.0, 0.94, 0.82) * 0.95;
+  let spec = pow(max(dot(n, normalize(sun + view)), 0.0), 32.0) * ndl * 0.06;
+  let rim = pow(1.0 - max(dot(n, view), 0.0), 3.0) * 0.12 * vec3<f32>(0.40, 0.60, 1.0);
 
-  var lit = albedo * (sunCol * (ndl * 0.72 + wrap * 0.22) + hemi * 0.55 * i.ao) + spec + rim * i.ao;
-  lit *= mix(0.55, 1.0, i.ao);
+  var lit = albedo * (sunCol * (ndl * 0.85 + wrap * 0.12) + hemi * 0.42 * i.ao) + spec + rim * i.ao;
+  lit *= mix(0.42, 1.0, i.ao);
 
   // Aerial perspective along the view ray, clipped at the surface.
   let fog = atmosphere(U.camPos, normalize(i.world - U.camPos), dist);
   let fogAmt = 1.0 - exp(-dist * 0.0062 * mix(1.0, 0.25, smoothstep(8.0, 50.0, length(U.camPos - U.center) - U.seaLevel)));
   lit = mix(lit, fog + lit * 0.15, clamp(fogAmt, 0.0, 0.82));
   lit += fog * 0.35;
-
+  lit = aces(lit * 1.05);
+  lit = pow(lit, vec3<f32>(1.0 / 2.2));
   return vec4<f32>(lit, 1.0);
 }
 `;
@@ -289,6 +294,8 @@ fn fs(i : VSOut) -> @location(0) vec4<f32> {
   let fog = atmosphere(U.camPos, normalize(i.world - U.camPos), dist);
   col = mix(col, col + fog, 0.25);
   col += fog * 0.2;
+  col = aces(col * 0.9);
+  col = pow(col, vec3<f32>(1.0 / 2.2));
   let alpha = mix(0.72, 0.92, fresnel);
   return vec4<f32>(col, alpha);
 }

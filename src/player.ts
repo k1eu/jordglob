@@ -61,9 +61,13 @@ export class Player {
     }
     normalize(f, this.forward);
     normalize(cross(this.forward, this.up), this.right);
+    const ref: Vec3 = Math.abs(up[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+    const east = normalize(cross(ref, up));
+    const north = normalize(cross(up, east));
+    this.yaw = Math.atan2(dot(this.forward, east), dot(this.forward, north));
     this.vel = vec3();
     this.flying = false;
-    this.pitch = -0.08;
+    this.pitch = -0.12;
   }
 
   applyLook(dx: number, dy: number): void {
@@ -180,7 +184,7 @@ export class Player {
       if (vu < 0) {
         this.vel = sub(this.vel, scale(this.up, vu));
       }
-      madd(this.pos, this.up, 0.32 - hit.dist, this.pos);
+      if (!this.flying) madd(this.pos, this.up, 0.32 - hit.dist, this.pos);
     }
   }
 
@@ -238,6 +242,7 @@ export function tryDig(world: World, player: Player): boolean {
   const eye = player.eye();
   const hit = world.raycast(eye, player.look(), 8);
   if (!hit) return false;
+  if (player.overlapsBlock(hit.x, hit.y, hit.z)) return false;
   const id = world.get(hit.x, hit.y, hit.z);
   if (!isBreakable(id)) return false;
   return world.set(hit.x, hit.y, hit.z, Block.Air);

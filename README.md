@@ -19,6 +19,7 @@ Useful query flags:
 
 - `?demo=1` — cinematic walk / dig / fly-to-space (no pointer lock)
 - `?seed=1337` — planet seed (default `1337`)
+- `?shot=forest|coast|space` — freeze a still for screenshots
 
 Production build:
 
@@ -31,10 +32,15 @@ If WebGPU is missing, the page shows a clear error instead of a blank canvas.
 
 ### Linux / software WebGPU
 
+On machines without a real GPU (CI, cloud VMs), Chrome’s SwiftShader adapter works:
+
 ```bash
-google-chrome --enable-unsafe-webgpu --enable-features=Vulkan \
+google-chrome --no-sandbox --enable-unsafe-webgpu \
+  --enable-webgpu-developer-features --use-webgpu-adapter=swiftshader \
   --ignore-gpu-blocklist http://localhost:5173
 ```
+
+`--enable-features=Vulkan` plus `--use-vulkan=swiftshader` can lose the device; prefer `--use-webgpu-adapter=swiftshader`.
 
 ## Controls
 
@@ -67,7 +73,7 @@ src/
   generate.ts    seeded continents, biomes, trees, clouds, spawn
   mesh.ts        greedy meshing + per-vertex ambient occlusion
   player.ts      planet-up FPS, collision capsules, fly
-  renderer.ts    WebGPU device, HDR MSAA, pipelines
+  renderer.ts    WebGPU device, swapchain, pipelines
   shaders.ts     WGSL: sky/atmosphere, terrain, water, ACES tonemap
   water.ts       cube-sphere ocean mesh (waves in the vertex shader)
   noise.ts       Perlin FBM / ridged
@@ -78,16 +84,26 @@ src/
 
 **Meshing** is greedy (0fps-style) per 16³ chunk with Minecraft-style corner AO. Dig/place remeshes the touched chunk and its neighbors.
 
-**Rendering** is raw WebGPU:
+**Rendering** is raw WebGPU, drawn straight to the swapchain (ACES tonemap in the fragment shaders so SwiftShader/software adapters stay stable):
 
-1. 4× MSAA HDR (`rgba16float`)
-2. Fullscreen sky + analytical-ish Rayleigh/Mie atmosphere
-3. Opaque terrain (sun + hemisphere + vertex AO + aerial fog)
-4. Transparent cube-sphere water with fresnel and sun spec
-5. ACES tonemap + gamma to the swapchain
+1. Fullscreen sky + Rayleigh/Mie atmosphere and a starfield that fades in with altitude
+2. Opaque terrain (sun + hemisphere + vertex AO + aerial fog)
+3. Transparent cube-sphere water with fresnel and sun spec
 
 No engine, no scene graph. Uniforms are one 256-byte buffer shared by every pass.
 
 ## What’s intentionally small
 
 This is a first slice, not a game. No inventory crafting, no caves, no multiplayer, no streaming of infinite worlds. The globe is 128 blocks across so the whole thing stays in memory and still reads as a planet from orbit.
+
+## Captured playtest
+
+Screenshots and a ~48s cinematic (`?demo=1`) live in `artifacts/`:
+
+- `01_forest.png` — canopy, grass, and a curved ocean horizon
+- `02_build.png` — stone placed in the forest
+- `03_coast.png` — sand, trees, and water
+- `04_from_space.png` — full globe from orbit
+- `gameplay.mp4` — walk / dig / place / fly to space
+
+On SwiftShader the HUD will read ~13–15 fps; a normal laptop GPU is the 60 fps target.

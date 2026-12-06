@@ -1,7 +1,7 @@
 import { CENTER, SEA_LEVEL } from "./world";
 
 /** Cube-sphere water surface (static mesh; waves live in the vertex shader). */
-export function buildWaterMesh(res = 72): { vertices: Float32Array; indices: Uint32Array } {
+export function buildWaterMesh(res = 96): { vertices: Float32Array; indices: Uint32Array } {
   const faces: [number, number, number][] = [
     [1, 0, 0],
     [-1, 0, 0],

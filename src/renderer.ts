@@ -1,10 +1,10 @@
 import { lookAt, multiply, perspective, type Vec3 } from "./math";
 import { VERTEX_FLOATS, type ChunkMesh } from "./mesh";
-import { SKY_WGSL, TERRAIN_WGSL, TONEMAP_WGSL, UNIFORM_FLOATS, WATER_WGSL } from "./shaders";
+import { SKY_WGSL, TERRAIN_WGSL, UNIFORM_FLOATS, WATER_WGSL } from "./shaders";
 import { CENTER, chunkKey, INNER_RADIUS, SEA_LEVEL, SIZE } from "./world";
 import { buildWaterMesh } from "./water";
 
-const SUN: Vec3 = [0.42, 0.38, 0.82];
+const SUN: Vec3 = [0.62, 0.22, 0.72];
 
 export type DrawChunk = {
   key: number;
@@ -24,22 +24,13 @@ export class Renderer {
   private terrainPipeline!: GPURenderPipeline;
   private skyPipeline!: GPURenderPipeline;
   private waterPipeline!: GPURenderPipeline;
-  private tonemapPipeline!: GPURenderPipeline;
   private bindGroup!: GPUBindGroup;
-  private tonemapBindGroup!: GPUBindGroup;
-  private hdrView: GPUTextureView | null = null;
-  private hdrResolveView!: GPUTextureView;
-  private hdrTex: GPUTexture | null = null;
-  private hdrResolve!: GPUTexture;
   private depthTex!: GPUTexture;
   private depthView!: GPUTextureView;
-  private msaa = 4;
-
   private chunks = new Map<number, DrawChunk>();
   private waterVB!: GPUBuffer;
   private waterIB!: GPUBuffer;
   private waterIndexCount = 0;
-  private terrainLayout!: GPUBindGroupLayout;
 
   constructor(device: GPUDevice, context: GPUCanvasContext, format: GPUTextureFormat, canvas: HTMLCanvasElement) {
     this.device = device;
@@ -52,52 +43,53 @@ export class Renderer {
     });
   }
 
+  configureSurface(): void {
+    this.context.configure({
+      device: this.device,
+      format: this.format,
+      alphaMode: "opaque",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+  }
+
   async init(): Promise<void> {
     const device = this.device;
     device.addEventListener("uncapturederror", (ev) => {
       console.error("WebGPU error", ev.error);
     });
-    this.msaa = 4;
 
-    this.terrainLayout = device.createBindGroupLayout({
+    const bgl = device.createBindGroupLayout({
       entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } }],
     });
-    const terrainBGL = this.terrainLayout;
-    const postLayout = device.createBindGroupLayout({
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "unfilterable-float" } },
-      ],
-    });
-
     this.bindGroup = device.createBindGroup({
-      layout: terrainBGL,
+      layout: bgl,
       entries: [{ binding: 0, resource: { buffer: this.uniformBuffer } }],
     });
+    const layout = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
+    const depth = {
+      format: "depth24plus" as const,
+      depthWriteEnabled: true,
+      depthCompare: "less" as GPUCompareFunction,
+    };
 
-    const makePipelines = (msaa: number) => {
-    this.msaa = msaa;
-    this.skyPipeline = device.createRenderPipeline({
-      layout: device.createPipelineLayout({ bindGroupLayouts: [terrainBGL] }),
-      vertex: { module: device.createShaderModule({ code: SKY_WGSL }), entryPoint: "vs" },
-      fragment: {
-        module: device.createShaderModule({ code: SKY_WGSL }),
-        entryPoint: "fs",
-        targets: [{ format: "rgba16float" }],
-      },
+    const skyMod = device.createShaderModule({ code: SKY_WGSL, label: "sky" });
+    const terrainMod = device.createShaderModule({ code: TERRAIN_WGSL, label: "terrain" });
+    const waterMod = device.createShaderModule({ code: WATER_WGSL, label: "water" });
+    await logShader("sky", skyMod);
+    await logShader("terrain", terrainMod);
+    await logShader("water", waterMod);
+
+    this.skyPipeline = await device.createRenderPipelineAsync({
+      layout,
+      vertex: { module: skyMod, entryPoint: "vs" },
+      fragment: { module: skyMod, entryPoint: "fs", targets: [{ format: this.format }] },
       primitive: { topology: "triangle-list" },
-      depthStencil: {
-        format: "depth24plus",
-        depthWriteEnabled: false,
-        depthCompare: "always",
-      },
-      multisample: { count: this.msaa },
+      depthStencil: { ...depth, depthWriteEnabled: false, depthCompare: "always" },
     });
-
-    this.terrainPipeline = device.createRenderPipeline({
-      layout: device.createPipelineLayout({ bindGroupLayouts: [terrainBGL] }),
+    this.terrainPipeline = await device.createRenderPipelineAsync({
+      layout,
       vertex: {
-        module: device.createShaderModule({ code: TERRAIN_WGSL }),
+        module: terrainMod,
         entryPoint: "vs",
         buffers: [
           {
@@ -111,34 +103,23 @@ export class Renderer {
           },
         ],
       },
-      fragment: {
-        module: device.createShaderModule({ code: TERRAIN_WGSL }),
-        entryPoint: "fs",
-        targets: [{ format: "rgba16float" }],
-      },
-      primitive: { topology: "triangle-list", cullMode: "back", frontFace: "ccw" },
-      depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" },
-      multisample: { count: this.msaa },
+      fragment: { module: terrainMod, entryPoint: "fs", targets: [{ format: this.format }] },
+      primitive: { topology: "triangle-list", cullMode: "none" },
+      depthStencil: depth,
     });
-
-    this.waterPipeline = device.createRenderPipeline({
-      layout: device.createPipelineLayout({ bindGroupLayouts: [terrainBGL] }),
+    this.waterPipeline = await device.createRenderPipelineAsync({
+      layout,
       vertex: {
-        module: device.createShaderModule({ code: WATER_WGSL }),
+        module: waterMod,
         entryPoint: "vs",
-        buffers: [
-          {
-            arrayStride: 12,
-            attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" }],
-          },
-        ],
+        buffers: [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" }] }],
       },
       fragment: {
-        module: device.createShaderModule({ code: WATER_WGSL }),
+        module: waterMod,
         entryPoint: "fs",
         targets: [
           {
-            format: "rgba16float",
+            format: this.format,
             blend: {
               color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
               alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
@@ -147,75 +128,26 @@ export class Renderer {
         ],
       },
       primitive: { topology: "triangle-list", cullMode: "none" },
-      depthStencil: { format: "depth24plus", depthWriteEnabled: false, depthCompare: "less" },
-      multisample: { count: this.msaa },
+      depthStencil: { ...depth, depthWriteEnabled: false },
     });
 
-    this.tonemapPipeline = device.createRenderPipeline({
-      layout: device.createPipelineLayout({ bindGroupLayouts: [postLayout] }),
-      vertex: { module: device.createShaderModule({ code: TONEMAP_WGSL }), entryPoint: "vs" },
-      fragment: {
-        module: device.createShaderModule({ code: TONEMAP_WGSL }),
-        entryPoint: "fs",
-        targets: [{ format: this.format }],
-      },
-      primitive: { topology: "triangle-list" },
-    });
-    };
-
-    try {
-      makePipelines(4);
-    } catch (err) {
-      console.warn("MSAA 4x unavailable, falling back to 1x", err);
-      makePipelines(1);
-    }
-
-    const water = buildWaterMesh(80);
+    const water = buildWaterMesh(96);
     this.waterVB = this.buffer(water.vertices, GPUBufferUsage.VERTEX);
     this.waterIB = this.buffer(water.indices, GPUBufferUsage.INDEX);
     this.waterIndexCount = water.indices.length;
-
     this.resize();
   }
 
   resize(): void {
     const w = Math.max(1, this.canvas.width);
     const h = Math.max(1, this.canvas.height);
-    this.hdrTex?.destroy();
-    this.hdrResolve?.destroy();
     this.depthTex?.destroy();
-    if (this.msaa > 1) {
-      this.hdrTex = this.device.createTexture({
-        size: { width: w, height: h },
-        format: "rgba16float",
-        sampleCount: this.msaa,
-        usage: GPUTextureUsage.RENDER_ATTACHMENT,
-      });
-      this.hdrView = this.hdrTex.createView();
-    } else {
-      this.hdrTex = null;
-      this.hdrView = null;
-    }
-    this.hdrResolve = this.device.createTexture({
-      size: { width: w, height: h },
-      format: "rgba16float",
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-    });
     this.depthTex = this.device.createTexture({
       size: { width: w, height: h },
       format: "depth24plus",
-      sampleCount: this.msaa,
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
     });
-    this.hdrResolveView = this.hdrResolve.createView();
     this.depthView = this.depthTex.createView();
-    this.tonemapBindGroup = this.device.createBindGroup({
-      layout: this.tonemapPipeline.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: { buffer: this.uniformBuffer } },
-        { binding: 1, resource: this.hdrResolveView },
-      ],
-    });
   }
 
   setChunk(cx: number, cy: number, cz: number, mesh: ChunkMesh | null): void {
@@ -244,31 +176,23 @@ export class Renderer {
     return buf;
   }
 
-  draw(camera: {
-    pos: Vec3;
-    fwd: Vec3;
-    up: Vec3;
-    right: Vec3;
-    time: number;
-  }): void {
+  draw(camera: { pos: Vec3; fwd: Vec3; up: Vec3; right: Vec3; time: number }): void {
     const w = this.canvas.width;
     const h = this.canvas.height;
     if (w === 0 || h === 0) return;
-    if (this.hdrResolve.width !== w || this.hdrResolve.height !== h) this.resize();
+    if (this.depthTex.width !== w || this.depthTex.height !== h) this.resize();
 
     const aspect = w / h;
-    const fovy = (62 * Math.PI) / 180;
+    const fovy = (72 * Math.PI) / 180;
     const fovTan = Math.tan(fovy / 2);
     const alt = Math.hypot(camera.pos[0] - CENTER, camera.pos[1] - CENTER, camera.pos[2] - CENTER);
-    const near = 0.08;
-    const far = Math.max(280, alt + SIZE);
-    const proj = perspective(fovy, aspect, near, far);
-    const target: Vec3 = [
+    const proj = perspective(fovy, aspect, 0.08, Math.max(280, alt + SIZE));
+    const lookTarget: Vec3 = [
       camera.pos[0] + camera.fwd[0],
       camera.pos[1] + camera.fwd[1],
       camera.pos[2] + camera.fwd[2],
     ];
-    const view = lookAt(camera.pos, target, camera.up);
+    const view = lookAt(camera.pos, lookTarget, camera.up);
     const vp = multiply(proj, view);
 
     const u = this.uniformData;
@@ -305,23 +229,16 @@ export class Renderer {
     this.device.queue.writeBuffer(this.uniformBuffer, 0, u);
 
     const encoder = this.device.createCommandEncoder();
-    const colorAttachment: GPURenderPassColorAttachment =
-      this.msaa > 1
-        ? {
-            view: this.hdrView!,
-            resolveTarget: this.hdrResolveView,
-            clearValue: { r: 0.01, g: 0.015, b: 0.03, a: 1 },
-            loadOp: "clear",
-            storeOp: "discard",
-          }
-        : {
-            view: this.hdrResolveView,
-            clearValue: { r: 0.01, g: 0.015, b: 0.03, a: 1 },
-            loadOp: "clear",
-            storeOp: "store",
-          };
-    const hdrPass = encoder.beginRenderPass({
-      colorAttachments: [colorAttachment],
+    const colorTex = this.context.getCurrentTexture();
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: colorTex.createView(),
+          clearValue: { r: 0.08, g: 0.14, b: 0.28, a: 1 },
+          loadOp: "clear",
+          storeOp: "store",
+        },
+      ],
       depthStencilAttachment: {
         view: this.depthView,
         depthClearValue: 1,
@@ -329,50 +246,54 @@ export class Renderer {
         depthStoreOp: "store",
       },
     });
-    hdrPass.setBindGroup(0, this.bindGroup);
-    hdrPass.setPipeline(this.skyPipeline);
-    hdrPass.draw(3);
-
-    hdrPass.setPipeline(this.terrainPipeline);
+    pass.setBindGroup(0, this.bindGroup);
+    pass.setPipeline(this.skyPipeline);
+    pass.draw(3);
+    pass.setPipeline(this.terrainPipeline);
     for (const c of this.chunks.values()) {
-      hdrPass.setVertexBuffer(0, c.vertexBuffer);
-      hdrPass.setIndexBuffer(c.indexBuffer, "uint32");
-      hdrPass.drawIndexed(c.indexCount);
+      pass.setVertexBuffer(0, c.vertexBuffer);
+      pass.setIndexBuffer(c.indexBuffer, "uint32");
+      pass.drawIndexed(c.indexCount);
     }
+    pass.setPipeline(this.waterPipeline);
+    pass.setVertexBuffer(0, this.waterVB);
+    pass.setIndexBuffer(this.waterIB, "uint32");
+    pass.drawIndexed(this.waterIndexCount);
+    pass.end();
 
-    hdrPass.setPipeline(this.waterPipeline);
-    hdrPass.setVertexBuffer(0, this.waterVB);
-    hdrPass.setIndexBuffer(this.waterIB, "uint32");
-    hdrPass.drawIndexed(this.waterIndexCount);
-    hdrPass.end();
-
-    const screen = encoder.beginRenderPass({
-      colorAttachments: [
-        {
-          view: this.context.getCurrentTexture().createView(),
-          loadOp: "clear",
-          storeOp: "store",
-        },
-      ],
-    });
-    screen.setPipeline(this.tonemapPipeline);
-    screen.setBindGroup(0, this.tonemapBindGroup);
-    screen.draw(3);
-    screen.end();
     this.device.queue.submit([encoder.finish()]);
   }
 }
 
+async function logShader(label: string, mod: GPUShaderModule): Promise<void> {
+  const info = await mod.getCompilationInfo();
+  for (const m of info.messages) {
+    console.error(`[${label}] ${m.type} ${m.lineNum}:${m.linePos} ${m.message}`);
+  }
+}
+
 export async function createRenderer(canvas: HTMLCanvasElement): Promise<Renderer | null> {
-  if (!navigator.gpu) return null;
-  const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
-  if (!adapter) return null;
-  const device = await adapter.requestDevice();
-  const context = canvas.getContext("webgpu");
-  if (!context) return null;
-  const format = navigator.gpu.getPreferredCanvasFormat();
-  context.configure({ device, format, alphaMode: "opaque" });
-  const r = new Renderer(device, context, format, canvas);
-  await r.init();
-  return r;
+  try {
+    if (!navigator.gpu) throw new Error("navigator.gpu is missing");
+    const adapter =
+      (await navigator.gpu.requestAdapter({ powerPreference: "high-performance" })) ??
+      (await navigator.gpu.requestAdapter()) ??
+      (await navigator.gpu.requestAdapter({ forceFallbackAdapter: true }));
+    if (!adapter) throw new Error("no GPU adapter");
+    const device = await adapter.requestDevice();
+    void device.lost.then((info) => {
+      console.error("GPU device lost", info.reason, info.message);
+    });
+    const context = canvas.getContext("webgpu");
+    if (!context) throw new Error("canvas.getContext('webgpu') returned null");
+    const format = navigator.gpu.getPreferredCanvasFormat();
+    const r = new Renderer(device, context, format, canvas);
+    r.configureSurface();
+    await r.init();
+    return r;
+  } catch (err) {
+    console.error("WebGPU init failed", err);
+    (globalThis as unknown as { __gpuInitError?: string }).__gpuInitError = String(err);
+    return null;
+  }
 }
